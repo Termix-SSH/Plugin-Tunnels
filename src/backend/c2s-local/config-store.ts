@@ -1,22 +1,58 @@
-import fs from "node:fs";
 import path from "node:path";
+import type { PluginContext } from "@termix-ssh/plugin-sdk/backend";
 import { localAddress, remoteAddress, type C2STunnel } from "./addresses.js";
 import { checkLocalPortAvailable } from "./runtime.js";
 
+type LocalFs = PluginContext["desktop"]["local"]["fs"];
+
+async function readAll(stream: NodeJS.ReadableStream): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream as AsyncIterable<Buffer | string>) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 /**
  * The desktop's own client tunnel list, kept next to the app's other settings.
- * Desktop only, where plugin processes have no file limits.
+ * Desktop only. The plugin process can't open files outside its own folder,
+ * so core reads and writes this one through ctx.desktop.local.fs.
  */
-export function createConfigStore(userDataDir: string) {
+export function createConfigStore(
+  userDataDir: string,
+  localFs: LocalFs,
+  log: (message: string) => void = () => {},
+) {
   const file = path.join(userDataDir, "c2s-tunnels.json");
+  let writes: Promise<unknown> = Promise.resolve();
 
-  function read(): C2STunnel[] {
+  async function read(): Promise<C2STunnel[]> {
     try {
-      if (!fs.existsSync(file)) return [];
-      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (!(await localFs.exists([file])).length) return [];
+      const { stream } = await localFs.openRead(file);
+      const parsed = JSON.parse(await readAll(stream));
       return Array.isArray(parsed) ? parsed : [];
-    } catch {
+    } catch (error) {
+      log(
+        `Could not read ${file}: ${error instanceof Error ? error.message : String(error)}`,
+      );
       return [];
+    }
+  }
+
+  async function write(tunnels: C2STunnel[]): Promise<void> {
+    const download = await localFs.openDownload({
+      rootPath: userDataDir,
+      destPath: file,
+      transferId: `c2s-tunnels-${Date.now()}`,
+      overwrite: true,
+    });
+    try {
+      download.stream.end(Buffer.from(JSON.stringify(tunnels, null, 2)));
+      await download.publish({ overwrite: true });
+    } catch (error) {
+      await download.abort().catch(() => {});
+      throw error;
     }
   }
 
@@ -82,9 +118,11 @@ export function createConfigStore(userDataDir: string) {
         };
       }
     }
+    // One write at a time: two at once would race for the same file.
+    const done = writes.then(() => write(tunnels));
+    writes = done.catch(() => {});
     try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify(tunnels, null, 2));
+      await done;
       return { success: true };
     } catch (error) {
       return { success: false, error: (error as Error).message };
