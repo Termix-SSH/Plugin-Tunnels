@@ -47,7 +47,11 @@ export async function registerC2SLocal(
     );
     return null;
   }
-  const config = createConfigStore(info.userDataDir);
+  const config = createConfigStore(
+    info.userDataDir,
+    ctx.desktop.local.fs,
+    (message) => ctx.log.warn(message),
+  );
 
   const windows = new Set<WebSocket>();
   const send = (socket: WebSocket, event: unknown) => {
@@ -111,8 +115,8 @@ export async function registerC2SLocal(
    *       200:
    *         description: The client tunnels.
    */
-  router.get("/c2s-local/config", (_req: Request, res: Response) => {
-    res.json(config.read());
+  router.get("/c2s-local/config", async (_req: Request, res: Response) => {
+    res.json(await config.read());
   });
 
   /**
@@ -277,7 +281,7 @@ export async function registerC2SLocal(
    */
   router.post("/c2s-local/autostart", async (_req: Request, res: Response) => {
     try {
-      res.json(await runtime.startAutoStart(config.read()));
+      res.json(await runtime.startAutoStart(await config.read()));
     } catch (error) {
       res.json({
         success: false,

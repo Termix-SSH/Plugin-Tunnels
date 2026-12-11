@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1
+
+### Fixed
+
+- Desktop app: client tunnels save again, and the ones saved before 26.12.0 show up again
+
 ## 1.5.0
 
 ### Added
